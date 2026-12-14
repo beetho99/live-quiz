@@ -1,0 +1,1826 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>라이브 퀴즈 아레나 - P2P 실시간 멀티플레이어 퀴즈</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PeerJS CDN (WebRTC P2P 통신) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- Pretendard & Noto Sans KR 폰트 -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Pretendard', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      -webkit-tap-highlight-color: transparent;
+    }
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in-up {
+      animation: fadeInUp 0.25s ease-out forwards;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .spinner {
+      display: inline-block;
+      width: 1rem;
+      height: 1rem;
+      border: 2.5px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 9999px;
+      animation: spin 0.65s linear infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-50 text-slate-900 pb-14">
+
+  <!-- 상단 네비게이션 바 -->
+  <header class="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
+    <div class="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+      <button id="btn-header-home" class="flex items-center gap-2.5 text-left group focus:outline-none">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-sm group-hover:scale-105 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+        </div>
+        <div>
+          <div class="font-black text-base sm:text-lg tracking-tight text-slate-900 leading-tight">라이브 퀴즈 아레나</div>
+          <div class="text-[11px] text-slate-400 font-semibold">서버 없는 P2P 실시간 퀴즈쇼</div>
+        </div>
+      </button>
+
+      <div id="header-room-pill" class="hidden px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-black font-mono border border-indigo-100"></div>
+    </div>
+  </header>
+
+  <!-- 호스트 연결 끊김 안내 배너 (참가자용) -->
+  <div id="host-disconnect-banner" class="hidden bg-rose-600 text-white text-center px-4 py-2.5 text-xs sm:text-sm font-bold shadow-md">
+    호스트와의 연결이 끊어졌습니다. 호스트가 방을 닫았거나 네트워크 연결이 종료되었습니다.
+  </div>
+
+  <!-- Canvas 미리보기 WebSocket 제한 안내 배너 -->
+  <div id="canvas-mode-banner" class="hidden bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs sm:text-sm">
+    <div class="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2">
+      <span>
+        <strong>로컬 체험 모드:</strong> Gemini 미리보기(Canvas)에서는 외부 WebSocket(P2P)이 차단됩니다. 다른 기기와 연결하려면 HTML 코드를 저장해 브라우저에서 열어주세요.
+      </span>
+    </div>
+  </div>
+
+  <!-- 메인 앱 컨테이너 -->
+  <main id="app-root" class="flex-1 w-full max-w-4xl mx-auto px-4 py-6 sm:py-8"></main>
+
+  <!-- 토스트 알림 컨테이너 -->
+  <div id="toast-container" class="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-[92%] max-w-md pointer-events-none"></div>
+
+  <!-- 하단 실시간 P2P 진단 바 -->
+  <footer class="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md text-slate-200 border-t border-slate-700/80">
+    <div class="max-w-4xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono">
+      <div class="flex items-center gap-2">
+        <span class="text-slate-400">통신 방식:</span>
+        <strong id="diag-mode" class="text-indigo-300">PeerJS (P2P)</strong>
+      </div>
+      <div class="flex items-center gap-3 overflow-x-auto">
+        <span class="inline-flex items-center gap-1.5">
+          <span id="diag-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <span id="diag-status" class="font-bold text-slate-300">준비됨</span>
+        </span>
+        <span class="text-slate-600">|</span>
+        <span class="text-slate-400">Peer ID: <strong id="diag-peerid" class="text-slate-100">-</strong></span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 애플리케이션 스크립트 -->
+  <script>
+    (function () {
+      "use strict";
+
+      // =========================================================================
+      // 1. 상수 및 기본 퀴즈 데이터 (한국어 상식 5문제, 기본 20초)
+      // =========================================================================
+      const PEER_PREFIX = "kr-edu-quiz-v1-";
+      const PEER_CONFIG = {
+        config: {
+          iceServers: [
+            { urls: "stun:stun.l.google.com:19302" },
+            { urls: "stun:stun1.l.google.com:19302" }
+          ]
+        }
+      };
+
+      const DEFAULT_QUESTIONS = [
+        {
+          id: "q1",
+          text: "대한민국에서 가장 높은 산은 어디일까요?",
+          options: ["설악산", "지리산", "한라산", "북한산"],
+          correctIndex: 2,
+          timeLimit: 20
+        },
+        {
+          id: "q2",
+          text: "태양계에서 가장 큰 행성은 무엇일까요?",
+          options: ["토성", "목성", "해왕성", "지구"],
+          correctIndex: 1,
+          timeLimit: 20
+        },
+        {
+          id: "q3",
+          text: "훈민정음을 창제한 조선의 왕은 누구일까요?",
+          options: ["태조", "태종", "세종대왕", "정조"],
+          correctIndex: 2,
+          timeLimit: 20
+        },
+        {
+          id: "q4",
+          text: "물의 화학식은 무엇일까요?",
+          options: ["CO2", "O2", "NaCl", "H2O"],
+          correctIndex: 3,
+          timeLimit: 20
+        },
+        {
+          id: "q5",
+          text: "세계에서 면적이 가장 넓은 나라는 어디일까요?",
+          options: ["캐나다", "러시아", "미국", "중국"],
+          correctIndex: 1,
+          timeLimit: 20
+        }
+      ];
+
+      // 카훗 스타일 4색 보기 테마 (도형 포함)
+      const CHOICE_THEMES = [
+        {
+          bg: "bg-rose-500 hover:bg-rose-600 active:bg-rose-700",
+          light: "bg-rose-50 border-rose-200 text-rose-900",
+          bar: "bg-rose-500",
+          shape: "▲",
+          label: "A"
+        },
+        {
+          bg: "bg-sky-500 hover:bg-sky-600 active:bg-sky-700",
+          light: "bg-sky-50 border-sky-200 text-sky-900",
+          bar: "bg-sky-500",
+          shape: "◆",
+          label: "B"
+        },
+        {
+          bg: "bg-amber-500 hover:bg-amber-600 active:bg-amber-700",
+          light: "bg-amber-50 border-amber-200 text-amber-900",
+          bar: "bg-amber-500",
+          shape: "●",
+          label: "C"
+        },
+        {
+          bg: "bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700",
+          light: "bg-emerald-50 border-emerald-200 text-emerald-900",
+          bar: "bg-emerald-500",
+          shape: "■",
+          label: "D"
+        }
+      ];
+
+      // =========================================================================
+      // 2. 전역 상태 및 DOM 요소 참조
+      // =========================================================================
+      const state = {
+        view: "home", // home | host-setup | host-room | player-join | player-room
+        role: null,   // host | player
+        prefillRoomCode: "",
+        transportMode: "p2p", // p2p | local (Canvas 보안 제한 시 자동 전환)
+
+        peer: null,
+        peerId: null,
+        roomCode: null,
+        localChannel: null,
+        botTimeouts: [],
+
+        // 호스트 전용 상태
+        draftQuestions: JSON.parse(JSON.stringify(DEFAULT_QUESTIONS)),
+        editingQuestionIndex: null,
+        host: {
+          status: "lobby", // lobby | question | result | finished
+          questions: [],
+          currentIndex: 0,
+          questionStartedAt: 0,
+          remainingSeconds: 0,
+          timerInterval: null,
+          players: {} // { [peerId]: { peerId, nickname, score, correctCount, online, conn, answers: { [qIdx]: { choiceIndex, isCorrect, earnedPoints } } } }
+        },
+
+        // 참가자 전용 상태
+        player: {
+          nickname: "",
+          hostConn: null,
+          status: "lobby", // lobby | question | result | finished
+          playersCount: 1,
+          currentQuestion: null, // { text, options, questionIndex, totalQuestions, timeLimit }
+          questionStartedAt: 0,
+          remainingSeconds: 0,
+          timerInterval: null,
+          myAnswerIndex: null,
+          answerAcked: false,
+          roundResult: null,
+          finalLeaderboard: [],
+          hostDisconnected: false
+        }
+      };
+
+      const appRoot = document.getElementById("app-root");
+      const toastContainer = document.getElementById("toast-container");
+      const headerRoomPill = document.getElementById("header-room-pill");
+      const hostDisconnectBanner = document.getElementById("host-disconnect-banner");
+      const canvasModeBanner = document.getElementById("canvas-mode-banner");
+      const diagMode = document.getElementById("diag-mode");
+      const diagDot = document.getElementById("diag-dot");
+      const diagStatus = document.getElementById("diag-status");
+      const diagPeerId = document.getElementById("diag-peerid");
+
+      // =========================================================================
+      // 3. 유틸리티 함수 및 WebSocket 허용 여부 사전 감지
+      // =========================================================================
+      // Canvas 샌드박스가 WebSocket을 차단하는지 try/catch로 안전하게 사전 검사
+      function detectP2PAvailability() {
+        try {
+          const testWs = new WebSocket("wss://0.peerjs.com:443/");
+          testWs.onerror = () => {};
+          testWs.onopen = () => {
+            try { testWs.close(); } catch (e) {}
+          };
+          // 즉시 닫아 불필요한 연결 유지 방지
+          setTimeout(() => {
+            try {
+              if (testWs.readyState === WebSocket.OPEN || testWs.readyState === WebSocket.CONNECTING) {
+                testWs.close();
+              }
+            } catch (e) {}
+          }, 100);
+          state.transportMode = "p2p";
+          diagMode.textContent = "PeerJS (P2P)";
+          canvasModeBanner.classList.add("hidden");
+          return true;
+        } catch (err) {
+          // Canvas에서 SecurityError 발생 시 로컬 체험 모드로 안전 전환
+          state.transportMode = "local";
+          diagMode.textContent = "로컬 체험 모드 (Canvas)";
+          canvasModeBanner.classList.remove("hidden");
+          return false;
+        }
+      }
+
+      function escapeHtml(str) {
+        if (str === null || str === undefined) return "";
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+
+      // 하단 진단 바 상태 업데이트
+      function updateDiag(statusText, tone, peerId) {
+        const dotColors = {
+          idle: "bg-slate-400",
+          connecting: "bg-amber-400 animate-pulse",
+          connected: "bg-emerald-400",
+          error: "bg-rose-500"
+        };
+        const textColors = {
+          idle: "text-slate-300",
+          connecting: "text-amber-300",
+          connected: "text-emerald-300",
+          error: "text-rose-400"
+        };
+        diagDot.className = `w-2 h-2 rounded-full ${dotColors[tone] || dotColors.idle}`;
+        diagStatus.className = `font-bold ${textColors[tone] || textColors.idle}`;
+        diagStatus.textContent = statusText;
+        if (peerId !== undefined) {
+          diagPeerId.textContent = peerId ? (peerId.length > 18 ? peerId.slice(0, 18) + "…" : peerId) : "-";
+          diagPeerId.title = peerId || "";
+        }
+      }
+
+      function showToast(message, type = "info") {
+        const colors = {
+          success: "bg-emerald-600 text-white",
+          error: "bg-rose-600 text-white",
+          warning: "bg-amber-500 text-slate-950",
+          info: "bg-slate-800 text-white"
+        };
+        const toast = document.createElement("div");
+        toast.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-lg text-sm font-bold text-center animate-fade-in-up ${colors[type] || colors.info}`;
+        toast.textContent = message;
+        toastContainer.appendChild(toast);
+
+        setTimeout(() => {
+          toast.style.opacity = "0";
+          toast.style.transition = "opacity 0.25s ease";
+          setTimeout(() => toast.remove(), 260);
+        }, 3600);
+      }
+
+      // iFrame 환경에서도 안전하게 동작하는 클립보드 복사
+      function copyTextToClipboard(text, successMsg) {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+          document.execCommand("copy");
+          showToast(successMsg || "복사되었습니다!", "success");
+        } catch (err) {
+          showToast("복사에 실패했습니다. 직접 선택해 복사해 주세요.", "error");
+        }
+        document.body.removeChild(textarea);
+      }
+
+      // 혼동 문자(0, O, 1, I)를 제외한 5자리 대문자+숫자 방 코드 생성
+      function generateRoomCode() {
+        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let code = "";
+        for (let i = 0; i < 5; i++) {
+          code += chars.charAt(Math.floor(Math.random() * chars.length));
+        }
+        return code;
+      }
+
+      function normalizeRoomCode(raw) {
+        return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
+      }
+
+      function getInviteUrl(roomCode) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("room", roomCode);
+          return url.toString();
+        } catch (e) {
+          return `${window.location.origin}${window.location.pathname}?room=${roomCode}`;
+        }
+      }
+
+      function setButtonLoading(btn, isLoading, loadingText, originalHtml) {
+        if (!btn) return;
+        if (isLoading) {
+          btn.disabled = true;
+          btn.classList.add("opacity-75", "cursor-not-allowed");
+          btn.innerHTML = `<span class="inline-flex items-center justify-center gap-2"><span class="spinner"></span><span>${loadingText}</span></span>`;
+        } else {
+          btn.disabled = false;
+          btn.classList.remove("opacity-75", "cursor-not-allowed");
+          btn.innerHTML = originalHtml;
+        }
+      }
+
+      // 기존 Peer 및 타이머 정리
+      function cleanupAllConnections() {
+        if (state.host.timerInterval) {
+          clearInterval(state.host.timerInterval);
+          state.host.timerInterval = null;
+        }
+        if (state.player.timerInterval) {
+          clearInterval(state.player.timerInterval);
+          state.player.timerInterval = null;
+        }
+        if (state.botTimeouts.length > 0) {
+          state.botTimeouts.forEach((t) => clearTimeout(t));
+          state.botTimeouts = [];
+        }
+        if (state.localChannel) {
+          try { state.localChannel.close(); } catch (e) {}
+          state.localChannel = null;
+        }
+        if (state.peer) {
+          try { state.peer.destroy(); } catch (e) {}
+          state.peer = null;
+        }
+        state.peerId = null;
+        state.roomCode = null;
+        state.host.players = {};
+        state.player.hostConn = null;
+        state.player.hostDisconnected = false;
+        hostDisconnectBanner.classList.add("hidden");
+        headerRoomPill.classList.add("hidden");
+        updateDiag(state.transportMode === "local" ? "로컬 체험 준비됨" : "준비됨", "idle", null);
+      }
+
+      function resetToHome() {
+        cleanupAllConnections();
+        state.role = null;
+        state.view = "home";
+        render();
+      }
+
+      // =========================================================================
+      // 4. 호스트 P2P 로직 (PeerJS 서버 등록 및 상태 브로드캐스트)
+      // =========================================================================
+      function getSortedLeaderboard() {
+        return Object.values(state.host.players)
+          .map((p) => ({
+            peerId: p.peerId,
+            nickname: p.nickname,
+            score: p.score,
+            correctCount: p.correctCount,
+            online: p.online
+          }))
+          .sort((a, b) => b.score - a.score || b.correctCount - a.correctCount);
+      }
+
+      function sendSafe(conn, payload) {
+        if (!conn) return;
+        // 로컬 BroadcastChannel 가상 연결 지원
+        if (conn.isLocal && state.localChannel) {
+          try {
+            state.localChannel.postMessage({
+              to: conn.peer,
+              from: state.peerId,
+              payload
+            });
+          } catch (e) {}
+          return;
+        }
+        if (conn.open) {
+          try {
+            conn.send(payload);
+          } catch (e) {
+            console.warn("메시지 전송 실패:", e);
+          }
+        }
+      }
+
+      function broadcastToPlayers(payload) {
+        Object.values(state.host.players).forEach((p) => {
+          if (p.online && p.conn && !p.isBot) {
+            sendSafe(p.conn, payload);
+          }
+        });
+      }
+
+      // 로컬 체험 모드용 가상 참가자(봇) 추가
+      function hostAddDemoBots() {
+        const botNames = ["퀴즈왕 민수", "번개손 지영", "상식박사 준호"];
+        let added = 0;
+        botNames.forEach((name, idx) => {
+          const exists = Object.values(state.host.players).some((p) => p.nickname === name);
+          if (!exists) {
+            const botId = `bot-${Date.now()}-${idx}`;
+            state.host.players[botId] = {
+              peerId: botId,
+              nickname: name,
+              score: 0,
+              correctCount: 0,
+              online: true,
+              isBot: true,
+              conn: null,
+              answers: {}
+            };
+            added += 1;
+          }
+        });
+        if (added > 0) {
+          broadcastToPlayers({
+            type: "LOBBY_UPDATE",
+            playersCount: Object.keys(state.host.players).length
+          });
+          showToast(`테스트 봇 ${added}명이 대기실에 입장했습니다!`, "success");
+          render();
+        } else {
+          showToast("이미 테스트 봇이 모두 입장해 있습니다.", "info");
+        }
+      }
+
+      // 로컬 체험 모드용 봇 자동 답안 제출 스케줄링
+      function scheduleDemoBotAnswers(qIdx, q) {
+        state.botTimeouts.forEach((t) => clearTimeout(t));
+        state.botTimeouts = [];
+
+        Object.values(state.host.players).forEach((p) => {
+          if (!p.isBot) return;
+          const delayMs = 1500 + Math.floor(Math.random() * Math.min(5500, Math.max(2000, q.timeLimit * 400)));
+          const timer = setTimeout(() => {
+            if (state.host.status !== "question" || state.host.currentIndex !== qIdx) return;
+            // 65% 확률로 정답 선택
+            const isCorrectPick = Math.random() < 0.65;
+            let choiceIndex = q.correctIndex;
+            if (!isCorrectPick) {
+              const wrongs = [0, 1, 2, 3].filter((i) => i !== q.correctIndex);
+              choiceIndex = wrongs[Math.floor(Math.random() * wrongs.length)];
+            }
+            handleHostMessage({ peer: p.peerId }, { type: "ANSWER", choiceIndex });
+          }, delayMs);
+          state.botTimeouts.push(timer);
+        });
+      }
+
+      function hostCreateRoom(btnEl) {
+        if (state.draftQuestions.length === 0) {
+          return showToast("최소 1개 이상의 문제가 필요합니다.", "error");
+        }
+
+        const originalHtml = btnEl ? btnEl.innerHTML : "";
+        setButtonLoading(btnEl, true, "방 생성 중...", originalHtml);
+        cleanupAllConnections();
+
+        const roomCode = generateRoomCode();
+        const fullPeerId = PEER_PREFIX + roomCode;
+
+        // Canvas 환경(WebSocket 차단)일 경우 로컬 BroadcastChannel 모드로 즉시 방 생성
+        if (state.transportMode === "local") {
+          state.peerId = fullPeerId;
+          state.roomCode = roomCode;
+          state.role = "host";
+          state.host.status = "lobby";
+          state.host.questions = JSON.parse(JSON.stringify(state.draftQuestions));
+          state.host.currentIndex = 0;
+          state.host.players = {};
+
+          if (typeof BroadcastChannel !== "undefined") {
+            const ch = new BroadcastChannel(fullPeerId);
+            state.localChannel = ch;
+            ch.onmessage = (event) => {
+              const msg = event.data;
+              if (!msg || msg.to !== fullPeerId) return;
+              const virtualConn = { peer: msg.from, isLocal: true, open: true };
+              handleHostMessage(virtualConn, msg.payload);
+            };
+          }
+
+          headerRoomPill.textContent = `ROOM: ${roomCode}`;
+          headerRoomPill.classList.remove("hidden");
+          updateDiag("로컬 체험 방 열림", "connected", fullPeerId);
+
+          state.view = "host-room";
+          render();
+          showToast(`로컬 체험 방 [${roomCode}]이 열렸습니다! 테스트 봇을 추가해 바로 진행해 보세요.`, "success");
+          return;
+        }
+
+        if (typeof Peer === "undefined") {
+          setButtonLoading(btnEl, false, "", originalHtml);
+          return showToast("PeerJS 라이브러리를 불러오지 못했습니다. 네트워크를 확인해 주세요.", "error");
+        }
+
+        updateDiag("P2P 서버 연결 중...", "connecting", null);
+
+        let peer;
+        try {
+          peer = new Peer(fullPeerId, PEER_CONFIG);
+        } catch (err) {
+          // 예기치 못한 WebSocket 차단 시 로컬 모드로 폴백
+          state.transportMode = "local";
+          diagMode.textContent = "로컬 체험 모드 (Canvas)";
+          canvasModeBanner.classList.remove("hidden");
+          setButtonLoading(btnEl, false, "", originalHtml);
+          return hostCreateRoom(btnEl);
+        }
+        state.peer = peer;
+
+        let opened = false;
+        const openTimeout = setTimeout(() => {
+          if (!opened) {
+            cleanupAllConnections();
+            updateDiag("연결 오류", "error", null);
+            showToast("P2P 서버 연결 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.", "error");
+            setButtonLoading(btnEl, false, "", originalHtml);
+          }
+        }, 12000);
+
+        peer.on("open", (id) => {
+          opened = true;
+          clearTimeout(openTimeout);
+
+          state.peerId = id;
+          state.roomCode = roomCode;
+          state.role = "host";
+          state.host.status = "lobby";
+          state.host.questions = JSON.parse(JSON.stringify(state.draftQuestions));
+          state.host.currentIndex = 0;
+          state.host.players = {};
+
+          headerRoomPill.textContent = `ROOM: ${roomCode}`;
+          headerRoomPill.classList.remove("hidden");
+          updateDiag("P2P 서버 연결됨", "connected", id);
+
+          state.view = "host-room";
+          render();
+          showToast(`방 [${roomCode}]이 열렸습니다!`, "success");
+        });
+
+        peer.on("connection", (conn) => {
+          handleHostIncomingConnection(conn);
+        });
+
+        peer.on("error", (err) => {
+          console.error("호스트 Peer 오류:", err);
+          if (!opened) {
+            clearTimeout(openTimeout);
+            cleanupAllConnections();
+            updateDiag("연결 오류", "error", null);
+            const msg = err.type === "unavailable-id"
+              ? "방 코드가 충돌했습니다. 다시 한 번 버튼을 눌러주세요."
+              : `P2P 방 생성 오류 (${err.type || "ERROR"})`;
+            showToast(msg, "error");
+            setButtonLoading(btnEl, false, "", originalHtml);
+          } else {
+            updateDiag("연결 오류", "error", state.peerId);
+            showToast(`네트워크 오류가 발생했습니다 (${err.type || "ERROR"}).`, "warning");
+          }
+        });
+      }
+
+      function handleHostIncomingConnection(conn) {
+        conn.on("data", (data) => {
+          if (!data || typeof data !== "object") return;
+          handleHostMessage(conn, data);
+        });
+
+        conn.on("close", () => {
+          const p = state.host.players[conn.peer];
+          if (!p) return;
+
+          if (state.host.status === "lobby") {
+            // 대기실에서는 퇴장 시 목록에서 제거
+            delete state.host.players[conn.peer];
+            broadcastToPlayers({
+              type: "LOBBY_UPDATE",
+              playersCount: Object.keys(state.host.players).length
+            });
+          } else {
+            // 게임 중에는 점수를 유지하고 오프라인 표시
+            p.online = false;
+            p.conn = null;
+          }
+          render();
+        });
+      }
+
+      function handleHostMessage(conn, data) {
+        const senderId = conn.peer;
+
+        // 1) 참가자 입장 요청
+        if (data.type === "JOIN") {
+          const nickname = String(data.nickname || "").trim().slice(0, 12);
+          if (!nickname) {
+            return sendSafe(conn, { type: "JOIN_ERROR", message: "닉네임을 입력해 주세요." });
+          }
+          if (state.host.status === "finished") {
+            return sendSafe(conn, { type: "JOIN_ERROR", message: "이미 종료된 퀴즈 방입니다." });
+          }
+
+          // 닉네임 중복 검사
+          const isDuplicate = Object.values(state.host.players).some(
+            (p) => p.peerId !== senderId && p.nickname === nickname
+          );
+          if (isDuplicate) {
+            return sendSafe(conn, { type: "JOIN_ERROR", message: "이미 사용 중인 닉네임입니다." });
+          }
+
+          // 플레이어 등록
+          state.host.players[senderId] = {
+            peerId: senderId,
+            nickname,
+            score: 0,
+            correctCount: 0,
+            online: true,
+            conn,
+            answers: {}
+          };
+
+          const playersCount = Object.keys(state.host.players).length;
+
+          // 입장 성공 응답
+          sendSafe(conn, {
+            type: "JOIN_SUCCESS",
+            roomCode: state.roomCode,
+            playersCount,
+            state: state.host.status
+          });
+
+          // 대기실 인원수 동기화
+          broadcastToPlayers({
+            type: "LOBBY_UPDATE",
+            playersCount
+          });
+
+          // 이미 문제 진행 중이었다면 현재 문제 즉시 전송
+          if (state.host.status === "question") {
+            const q = state.host.questions[state.host.currentIndex];
+            const elapsed = (Date.now() - state.host.questionStartedAt) / 1000;
+            const remaining = Math.max(1, Math.ceil(q.timeLimit - elapsed));
+            sendSafe(conn, {
+              type: "QUESTION_START",
+              questionIndex: state.host.currentIndex,
+              totalQuestions: state.host.questions.length,
+              text: q.text,
+              options: q.options,
+              timeLimit: remaining
+            });
+          }
+
+          render();
+          return;
+        }
+
+        // 2) 참가자 답안 제출
+        if (data.type === "ANSWER") {
+          if (state.host.status !== "question") return;
+          const player = state.host.players[senderId];
+          if (!player) return;
+
+          const qIdx = state.host.currentIndex;
+          if (player.answers[qIdx] !== undefined) return; // 중복 제출 방지
+
+          const choiceIndex = Number(data.choiceIndex);
+          if (choiceIndex < 0 || choiceIndex > 3) return;
+
+          const q = state.host.questions[qIdx];
+          const elapsedSec = Math.max(0, (Date.now() - state.host.questionStartedAt) / 1000);
+          const remainingTime = Math.max(0, q.timeLimit - elapsedSec);
+
+          const isCorrect = choiceIndex === q.correctIndex;
+          // 정답 시: 기본 500점 + 남은 시간 비율에 따른 스피드 보너스 최대 500점
+          const earnedPoints = isCorrect
+            ? 500 + Math.round((remainingTime / q.timeLimit) * 500)
+            : 0;
+
+          player.answers[qIdx] = {
+            choiceIndex,
+            isCorrect,
+            earnedPoints
+          };
+          player.score += earnedPoints;
+          if (isCorrect) player.correctCount += 1;
+
+          sendSafe(conn, { type: "ANSWER_ACK", choiceIndex });
+          render();
+        }
+      }
+
+      // 호스트: 문제 시작
+      function hostStartQuestion(index) {
+        if (state.host.timerInterval) {
+          clearInterval(state.host.timerInterval);
+          state.host.timerInterval = null;
+        }
+
+        const q = state.host.questions[index];
+        if (!q) return;
+
+        state.host.status = "question";
+        state.host.currentIndex = index;
+        state.host.questionStartedAt = Date.now();
+        state.host.remainingSeconds = q.timeLimit;
+
+        // 모든 참가자에게 문제 전송 (정답 인덱스 제외)
+        broadcastToPlayers({
+          type: "QUESTION_START",
+          questionIndex: index,
+          totalQuestions: state.host.questions.length,
+          text: q.text,
+          options: q.options,
+          timeLimit: q.timeLimit
+        });
+
+        // 테스트 봇이 있으면 자동 답안 제출 예약
+        scheduleDemoBotAnswers(index, q);
+
+        render();
+      }
+
+      // 호스트: 최종 결과(시상대) 전환
+      function hostFinishGame() {
+        if (state.host.timerInterval) {
+          clearInterval(state.host.timerInterval);
+          state.host.timerInterval = null;
+        }
+        state.host.status = "finished";
+        const leaderboard = getSortedLeaderboard();
+        broadcastToPlayers({
+          type: "GAME_OVER",
+          leaderboard
+        });
+        render();
+      }
+
+      // =========================================================================
+      // 5. 참가자 P2P 로직 (익명 Peer 생성 -> 호스트 연결)
+      // =========================================================================
+      function joinRoomAsPlayer(rawCode, rawNickname, btnEl) {
+        const roomCode = normalizeRoomCode(rawCode);
+        const nickname = String(rawNickname || "").trim();
+
+        if (roomCode.length !== 5) {
+          return showToast("5자리 방 코드를 정확히 입력해 주세요.", "error");
+        }
+        if (!nickname) {
+          return showToast("닉네임을 입력해 주세요.", "error");
+        }
+        if (nickname.length > 12) {
+          return showToast("닉네임은 12자 이하로 입력해 주세요.", "error");
+        }
+
+        const originalHtml = btnEl ? btnEl.innerHTML : "";
+        setButtonLoading(btnEl, true, "호스트 연결 중...", originalHtml);
+        cleanupAllConnections();
+
+        // Canvas 로컬 모드일 때 BroadcastChannel로 같은 브라우저 내 호스트 탐색
+        if (state.transportMode === "local") {
+          if (typeof BroadcastChannel === "undefined") {
+            setButtonLoading(btnEl, false, "", originalHtml);
+            return showToast("현재 미리보기 환경에서는 외부 기기 연결이 차단되어 있습니다. HTML 파일을 저장해 브라우저에서 열어주세요.", "error");
+          }
+
+          const localPeerId = `local-player-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+          const targetPeerId = PEER_PREFIX + roomCode;
+          state.peerId = localPeerId;
+
+          const ch = new BroadcastChannel(targetPeerId);
+          state.localChannel = ch;
+          const virtualConn = { peer: targetPeerId, isLocal: true, open: true };
+          state.player.hostConn = virtualConn;
+
+          let settled = false;
+          const timeout = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              cleanupAllConnections();
+              showToast("같은 브라우저 탭에서 열린 방을 찾지 못했습니다. 다른 기기와 연결하려면 HTML 파일을 저장해 브라우저에서 실행해 주세요.", "error");
+              setButtonLoading(btnEl, false, "", originalHtml);
+            }
+          }, 3000);
+
+          ch.onmessage = (event) => {
+            const msg = event.data;
+            if (!msg || msg.to !== localPeerId) return;
+            const data = msg.payload;
+            if (!data) return;
+
+            if (data.type === "JOIN_ERROR") {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+              cleanupAllConnections();
+              showToast(data.message || "방 입장에 실패했습니다.", "error");
+              setButtonLoading(btnEl, false, "", originalHtml);
+              return;
+            }
+            if (data.type === "JOIN_SUCCESS") {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+
+              state.role = "player";
+              state.roomCode = data.roomCode || roomCode;
+              state.player.nickname = nickname;
+              state.player.playersCount = data.playersCount || 1;
+              state.player.status = data.state === "question" ? "question" : "lobby";
+              state.player.hostDisconnected = false;
+
+              headerRoomPill.textContent = `ROOM: ${state.roomCode}`;
+              headerRoomPill.classList.remove("hidden");
+              updateDiag("로컬 호스트 연결됨", "connected", localPeerId);
+
+              state.view = "player-room";
+              render();
+              showToast(`[${state.roomCode}] 방에 입장했습니다!`, "success");
+              return;
+            }
+            handlePlayerMessage(data);
+          };
+
+          sendSafe(virtualConn, { type: "JOIN", nickname });
+          return;
+        }
+
+        if (typeof Peer === "undefined") {
+          setButtonLoading(btnEl, false, "", originalHtml);
+          return showToast("PeerJS 라이브러리를 불러오지 못했습니다.", "error");
+        }
+
+        updateDiag("P2P 서버 연결 중...", "connecting", null);
+
+        let peer;
+        try {
+          peer = new Peer(PEER_CONFIG);
+        } catch (err) {
+          state.transportMode = "local";
+          diagMode.textContent = "로컬 체험 모드 (Canvas)";
+          canvasModeBanner.classList.remove("hidden");
+          setButtonLoading(btnEl, false, "", originalHtml);
+          return showToast("미리보기 환경에서는 외부 P2P 연결이 차단됩니다. HTML 파일을 저장해 브라우저에서 열어주세요.", "error");
+        }
+        state.peer = peer;
+
+        let settled = false;
+        const failJoin = (message) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(connectTimeout);
+          cleanupAllConnections();
+          updateDiag("연결 오류", "error", null);
+          showToast(message, "error");
+          setButtonLoading(btnEl, false, "", originalHtml);
+        };
+
+        // 10초 연결 타임아웃 (학교/기관 방화벽 안내 포함)
+        const connectTimeout = setTimeout(() => {
+          failJoin("연결 시간이 초과되었습니다. 학교/기관 와이파이 방화벽이 P2P 연결을 차단했을 수 있습니다. 모바일 데이터나 핫스팟으로 시도해 보세요.");
+        }, 10000);
+
+        peer.on("open", (id) => {
+          state.peerId = id;
+          updateDiag("P2P 서버 연결됨", "connecting", id);
+
+          const targetPeerId = PEER_PREFIX + roomCode;
+          const conn = peer.connect(targetPeerId, { reliable: true });
+          state.player.hostConn = conn;
+
+          conn.on("open", () => {
+            sendSafe(conn, { type: "JOIN", nickname });
+          });
+
+          conn.on("data", (data) => {
+            if (!data || typeof data !== "object") return;
+
+            if (data.type === "JOIN_ERROR") {
+              failJoin(data.message || "방 입장에 실패했습니다.");
+              return;
+            }
+
+            if (data.type === "JOIN_SUCCESS") {
+              if (settled) return;
+              settled = true;
+              clearTimeout(connectTimeout);
+
+              state.role = "player";
+              state.roomCode = data.roomCode || roomCode;
+              state.player.nickname = nickname;
+              state.player.playersCount = data.playersCount || 1;
+              state.player.status = data.state === "question" ? "question" : "lobby";
+              state.player.hostDisconnected = false;
+
+              headerRoomPill.textContent = `ROOM: ${state.roomCode}`;
+              headerRoomPill.classList.remove("hidden");
+              updateDiag("호스트 연결됨", "connected", state.peerId);
+
+              state.view = "player-room";
+              render();
+              showToast(`[${state.roomCode}] 방에 입장했습니다!`, "success");
+              return;
+            }
+
+            handlePlayerMessage(data);
+          });
+
+          conn.on("close", () => {
+            if (!settled) {
+              failJoin("호스트와의 연결이 닫혔습니다.");
+            } else {
+              state.player.hostDisconnected = true;
+              hostDisconnectBanner.classList.remove("hidden");
+              updateDiag("연결 오류", "error", state.peerId);
+            }
+          });
+
+          conn.on("error", () => {
+            if (!settled) {
+              failJoin("연결 시간이 초과되었습니다. 학교/기관 와이파이 방화벽이 P2P 연결을 차단했을 수 있습니다. 모바일 데이터나 핫스팟으로 시도해 보세요.");
+            }
+          });
+        });
+
+        peer.on("error", (err) => {
+          console.error("참가자 Peer 오류:", err);
+          if (!settled) {
+            if (err.type === "peer-unavailable") {
+              failJoin("존재하지 않는 방 코드입니다. 호스트 화면의 코드를 다시 확인해 주세요.");
+            } else {
+              failJoin("연결 시간이 초과되었습니다. 학교/기관 와이파이 방화벽이 P2P 연결을 차단했을 수 있습니다. 모바일 데이터나 핫스팟으로 시도해 보세요.");
+            }
+          } else {
+            updateDiag("연결 오류", "error", state.peerId);
+          }
+        });
+      }
+
+      function handlePlayerMessage(data) {
+        if (data.type === "LOBBY_UPDATE") {
+          state.player.playersCount = data.playersCount || 1;
+          if (state.player.status === "lobby") render();
+          return;
+        }
+
+        if (data.type === "QUESTION_START") {
+          if (state.player.timerInterval) {
+            clearInterval(state.player.timerInterval);
+            state.player.timerInterval = null;
+          }
+
+          state.player.status = "question";
+          state.player.currentQuestion = {
+            questionIndex: data.questionIndex,
+            totalQuestions: data.totalQuestions,
+            text: data.text,
+            options: data.options,
+            timeLimit: data.timeLimit
+          };
+          state.player.myAnswerIndex = null;
+          state.player.answerAcked = false;
+          state.player.roundResult = null;
+          state.player.questionStartedAt = Date.now();
+          state.player.remainingSeconds = data.timeLimit;
+
+          render();
+
+          state.player.timerInterval = setInterval(() => {
+            const elapsed = (Date.now() - state.player.questionStartedAt) / 1000;
+            const left = Math.max(0, Math.ceil(data.timeLimit - elapsed));
+            state.player.remainingSeconds = left;
+
+            const timerEl = document.getElementById("player-timer-text");
+            const barEl = document.getElementById("player-timer-bar");
+            if (timerEl) timerEl.textContent = `${left}초`;
+            if (barEl) {
+              const pct = Math.max(0, Math.min(100, ((data.timeLimit - elapsed) / data.timeLimit) * 100));
+              barEl.style.width = `${pct}%`;
+            }
+
+            if (left <= 0) {
+              clearInterval(state.player.timerInterval);
+              state.player.timerInterval = null;
+            }
+          }, 200);
+          return;
+        }
+
+        if (data.type === "ANSWER_ACK") {
+          state.player.answerAcked = true;
+          render();
+          return;
+        }
+
+        if (data.type === "QUESTION_RESULT") {
+          if (state.player.timerInterval) {
+            clearInterval(state.player.timerInterval);
+            state.player.timerInterval = null;
+          }
+          state.player.status = "result";
+          state.player.roundResult = data;
+          render();
+          return;
+        }
+
+        if (data.type === "GAME_OVER") {
+          if (state.player.timerInterval) {
+            clearInterval(state.player.timerInterval);
+            state.player.timerInterval = null;
+          }
+          state.player.status = "finished";
+          state.player.finalLeaderboard = data.leaderboard || [];
+          render();
+        }
+      }
+
+      function submitPlayerAnswer(choiceIndex) {
+        if (state.player.status !== "question") return;
+        if (state.player.myAnswerIndex !== null) return;
+        if (state.player.remainingSeconds <= 0) {
+          return showToast("제한 시간이 종료되었습니다.", "warning");
+        }
+
+        state.player.myAnswerIndex = choiceIndex;
+        sendSafe(state.player.hostConn, {
+          type: "ANSWER",
+          choiceIndex
+        });
+        render();
+      }
+
+      // =========================================================================
+      // 6. 화면 렌더링 라우터 및 뷰 구현
+      // =========================================================================
+      function render() {
+        switch (state.view) {
+          case "home":
+            renderHome();
+            break;
+          case "host-setup":
+            renderHostSetup();
+            break;
+          case "host-room":
+            renderHostRoom();
+            break;
+          case "player-join":
+            renderPlayerJoin();
+            break;
+          case "player-room":
+            renderPlayerRoom();
+            break;
+          default:
+            renderHome();
+        }
+      }
+
+      // 6-1. 홈 화면 (즉시 렌더링)
+      function renderHome() {
+        appRoot.innerHTML = `
+          <div class="animate-fade-in-up space-y-8 py-4 sm:py-8">
+            <div class="text-center max-w-xl mx-auto space-y-3">
+              <span class="inline-block px-3.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-extrabold tracking-wide border border-indigo-100">
+                NO SERVER · PURE P2P LIVE QUIZ
+              </span>
+              <h1 class="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight leading-tight">
+                함께 즐기는 실시간 퀴즈쇼
+              </h1>
+              <p class="text-slate-500 text-sm sm:text-base">
+                별도의 로그인이나 서버 설정 없이 방 코드만으로 여러 기기에서 실시간 퀴즈 대결을 펼쳐보세요.
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-5 max-w-3xl mx-auto">
+              <button id="btn-go-host" class="group text-left bg-white rounded-3xl p-7 border-2 border-slate-200/80 hover:border-indigo-500 hover:shadow-xl hover:shadow-indigo-100/70 transition-all flex flex-col justify-between gap-6">
+                <div class="space-y-4">
+                  <div class="w-14 h-14 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-200 group-hover:scale-105 transition">
+                    <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <h2 class="text-xl font-black text-slate-900 mb-1.5">퀴즈 만들기 (호스트)</h2>
+                    <p class="text-sm text-slate-500 leading-relaxed">
+                      문제를 직접 출제하거나 기본 상식 퀴즈로 방을 열고, 실시간 진행과 순위표를 제어합니다.
+                    </p>
+                  </div>
+                </div>
+                <div class="inline-flex items-center gap-1.5 text-sm font-extrabold text-indigo-600 group-hover:translate-x-1 transition">
+                  <span>방 만들기 시작</span>
+                  <span>→</span>
+                </div>
+              </button>
+
+              <button id="btn-go-player" class="group text-left bg-white rounded-3xl p-7 border-2 border-slate-200/80 hover:border-violet-500 hover:shadow-xl hover:shadow-violet-100/70 transition-all flex flex-col justify-between gap-6">
+                <div class="space-y-4">
+                  <div class="w-14 h-14 rounded-2xl bg-violet-600 text-white flex items-center justify-center shadow-md shadow-violet-200 group-hover:scale-105 transition">
+                    <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <h2 class="text-xl font-black text-slate-900 mb-1.5">퀴즈 참여하기 (참가자)</h2>
+                    <p class="text-sm text-slate-500 leading-relaxed">
+                      호스트 화면의 5자리 방 코드를 입력해 입장하고, 빠르게 정답을 맞혀 스피드 보너스를 얻으세요.
+                    </p>
+                  </div>
+                </div>
+                <div class="inline-flex items-center gap-1.5 text-sm font-extrabold text-violet-600 group-hover:translate-x-1 transition">
+                  <span>방 코드로 입장</span>
+                  <span>→</span>
+                </div>
+              </button>
+            </div>
+          </div>
+        `;
+
+        document.getElementById("btn-go-host").addEventListener("click", () => {
+          state.view = "host-setup";
+          render();
+        });
+        document.getElementById("btn-go-player").addEventListener("click", () => {
+          state.view = "player-join";
+          render();
+        });
+      }
+
+      // 6-2. 호스트 문제 편집 화면
+      function renderHostSetup() {
+        const isEditing = state.editingQuestionIndex !== null;
+        const editQ = isEditing ? state.draftQuestions[state.editingQuestionIndex] : null;
+
+        appRoot.innerHTML = `
+          <div class="animate-fade-in-up space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <button id="btn-back-home" class="text-xs font-bold text-slate-500 hover:text-indigo-600 mb-1 inline-flex items-center gap-1">
+                  ← 홈으로 돌아가기
+                </button>
+                <h1 class="text-2xl font-black text-slate-900">퀴즈 문제 설정 (${state.draftQuestions.length}문제)</h1>
+              </div>
+              <button id="btn-create-room" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-extrabold text-sm shadow-lg shadow-indigo-200 transition shrink-0">
+                방 만들기 →
+              </button>
+            </div>
+
+            <!-- 문제 추가/수정 폼 -->
+            <div class="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-sm">
+              <h2 class="text-base font-extrabold text-slate-900 mb-4">
+                ${isEditing ? `문제 #${state.editingQuestionIndex + 1} 수정하기` : "새 문제 추가하기"}
+              </h2>
+              <form id="question-form" class="space-y-4">
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1.5">문제 내용</label>
+                  <input id="q-text" type="text" required placeholder="질문을 입력하세요"
+                    value="${escapeHtml(editQ ? editQ.text : "")}"
+                    class="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none" />
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  ${[0, 1, 2, 3].map((idx) => `
+                    <div>
+                      <label class="block text-xs font-bold text-slate-600 mb-1">보기 ${CHOICE_THEMES[idx].shape} (${CHOICE_THEMES[idx].label})</label>
+                      <input id="q-opt-${idx}" type="text" required placeholder="보기 ${CHOICE_THEMES[idx].label} 내용"
+                        value="${escapeHtml(editQ ? editQ.options[idx] : "")}"
+                        class="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none" />
+                    </div>
+                  `).join("")}
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">정답 선택</label>
+                    <select id="q-correct" class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-bold bg-white focus:border-indigo-500 outline-none">
+                      ${[0, 1, 2, 3].map((idx) => `
+                        <option value="${idx}" ${(editQ && editQ.correctIndex === idx) ? "selected" : ""}>보기 ${CHOICE_THEMES[idx].shape} (${CHOICE_THEMES[idx].label})</option>
+                      `).join("")}
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">제한 시간 (초)</label>
+                    <input id="q-time" type="number" min="5" max="60" value="${editQ ? editQ.timeLimit : 20}"
+                      class="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-bold focus:border-indigo-500 outline-none" />
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-2 pt-1">
+                  <button type="submit" class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold transition">
+                    ${isEditing ? "수정 완료" : "문제 목록에 추가"}
+                  </button>
+                  ${isEditing ? `<button type="button" id="btn-cancel-edit" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold transition">취소</button>` : ""}
+                </div>
+              </form>
+            </div>
+
+            <!-- 문제 목록 -->
+            <div class="space-y-3">
+              ${state.draftQuestions.map((q, idx) => `
+                <div class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div class="space-y-1.5 flex-1">
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-extrabold">Q${idx + 1}</span>
+                      <span class="text-xs font-semibold text-slate-400">${q.timeLimit}초</span>
+                    </div>
+                    <div class="font-bold text-slate-900 text-sm sm:text-base">${escapeHtml(q.text)}</div>
+                    <div class="flex flex-wrap gap-1.5 pt-1">
+                      ${q.options.map((opt, oIdx) => `
+                        <span class="px-2.5 py-1 rounded-lg text-xs font-semibold ${oIdx === q.correctIndex ? "bg-emerald-100 text-emerald-800 border border-emerald-200" : "bg-slate-100 text-slate-600"}">
+                          ${CHOICE_THEMES[oIdx].shape} ${escapeHtml(opt)} ${oIdx === q.correctIndex ? "✓" : ""}
+                        </span>
+                      `).join("")}
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button data-edit-idx="${idx}" class="btn-edit-q px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition">수정</button>
+                    <button data-del-idx="${idx}" class="btn-del-q px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold transition">삭제</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `;
+
+        document.getElementById("btn-back-home").addEventListener("click", resetToHome);
+        const createBtn = document.getElementById("btn-create-room");
+        createBtn.addEventListener("click", () => hostCreateRoom(createBtn));
+
+        if (isEditing) {
+          document.getElementById("btn-cancel-edit").addEventListener("click", () => {
+            state.editingQuestionIndex = null;
+            render();
+          });
+        }
+
+        document.getElementById("question-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const text = document.getElementById("q-text").value.trim();
+          const options = [0, 1, 2, 3].map((i) => document.getElementById(`q-opt-${i}`).value.trim());
+          const correctIndex = parseInt(document.getElementById("q-correct").value, 10);
+          const timeLimit = Math.max(5, Math.min(60, parseInt(document.getElementById("q-time").value, 10) || 20));
+
+          if (!text || options.some((o) => !o)) {
+            return showToast("문제와 4개 보기를 모두 입력해 주세요.", "error");
+          }
+
+          const newQ = { id: `q_${Date.now()}`, text, options, correctIndex, timeLimit };
+          if (state.editingQuestionIndex !== null) {
+            state.draftQuestions[state.editingQuestionIndex] = newQ;
+            state.editingQuestionIndex = null;
+            showToast("문제가 수정되었습니다.", "success");
+          } else {
+            state.draftQuestions.push(newQ);
+            showToast("새 문제가 추가되었습니다.", "success");
+          }
+          render();
+        });
+
+        document.querySelectorAll(".btn-edit-q").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.editingQuestionIndex = parseInt(btn.getAttribute("data-edit-idx"), 10);
+            render();
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          });
+        });
+
+        document.querySelectorAll(".btn-del-q").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            if (state.draftQuestions.length <= 1) {
+              return showToast("최소 1개 이상의 문제가 필요합니다.", "warning");
+            }
+            const idx = parseInt(btn.getAttribute("data-del-idx"), 10);
+            state.draftQuestions.splice(idx, 1);
+            if (state.editingQuestionIndex === idx) state.editingQuestionIndex = null;
+            showToast("문제가 삭제되었습니다.", "info");
+            render();
+          });
+        });
+      }
+
+      // 6-3. 호스트 실시간 방 화면 (대기실 / 문제 출제 / 결과 / 시상대)
+      function renderHostRoom() {
+        const h = state.host;
+        const playersList = Object.values(h.players);
+
+        // 1) 대기실
+        if (h.status === "lobby") {
+          const inviteUrl = getInviteUrl(state.roomCode);
+          const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(inviteUrl)}`;
+
+          appRoot.innerHTML = `
+            <div class="animate-fade-in-up space-y-6">
+              <div class="bg-gradient-to-br from-indigo-600 to-violet-600 rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-indigo-200/70">
+                <div class="flex flex-col md:flex-row items-center justify-between gap-6">
+                  <div class="text-center md:text-left flex-1 space-y-4">
+                    <div class="text-indigo-100 text-sm font-semibold">
+                      참가자들에게 아래 5자리 방 코드를 알려주거나 QR/초대 링크를 공유하세요
+                    </div>
+                    <div class="inline-flex items-center bg-white/15 backdrop-blur-md px-6 py-3.5 rounded-2xl border border-white/25">
+                      <span class="text-4xl sm:text-5xl font-black tracking-[0.22em] font-mono">${state.roomCode}</span>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-center md:justify-start gap-2.5 pt-1">
+                      <button id="btn-copy-code" class="px-4 py-2.5 rounded-xl bg-white text-indigo-700 font-bold text-sm hover:bg-indigo-50 transition shadow-sm">
+                        방 코드 복사
+                      </button>
+                      <button id="btn-copy-link" class="px-4 py-2.5 rounded-xl bg-indigo-500/40 hover:bg-indigo-500/60 border border-white/30 text-white font-bold text-sm transition">
+                        초대 링크 복사
+                      </button>
+                      ${state.transportMode === "local"
+                        ? `<button id="btn-add-bots" class="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 font-extrabold text-sm transition shadow-sm">
+                             🤖 테스트 봇 3명 추가
+                           </button>`
+                        : ""
+                      }
+                      <button id="btn-start-quiz" class="px-6 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-900 font-extrabold text-sm transition shadow-md">
+                        퀴즈 시작 →
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="bg-white p-3 rounded-2xl shadow-lg flex flex-col items-center shrink-0">
+                    <img src="${qrUrl}" alt="QR 코드" class="w-36 h-36 rounded-lg object-contain" onerror="this.style.display='none'" />
+                    <span class="text-[11px] font-bold text-slate-500 mt-1.5">QR 스캔 입장</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm">
+                <div class="flex items-center justify-between mb-4">
+                  <h2 class="text-lg font-extrabold text-slate-900">입장한 참가자</h2>
+                  <span class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-sm font-bold">${playersList.length}명 대기 중</span>
+                </div>
+                ${playersList.length === 0
+                  ? `<div class="text-center py-10 text-slate-400 text-sm">
+                       아직 입장한 참가자가 없습니다. 다른 기기에서 방 코드 <strong class="text-slate-600">${state.roomCode}</strong>로 접속해 보세요!
+                     </div>`
+                  : `<div class="flex flex-wrap gap-2.5">
+                       ${playersList.map((p) => `
+                         <div class="px-4 py-2 rounded-xl bg-slate-50 border border-slate-200 font-bold text-slate-800 text-sm flex items-center gap-2">
+                           <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                           <span>${escapeHtml(p.nickname)}</span>
+                         </div>
+                       `).join("")}
+                     </div>`
+                }
+              </div>
+            </div>
+          `;
+
+          document.getElementById("btn-copy-code").addEventListener("click", () => {
+            copyTextToClipboard(state.roomCode, `방 코드 [${state.roomCode}]가 복사되었습니다!`);
+          });
+          document.getElementById("btn-copy-link").addEventListener("click", () => {
+            copyTextToClipboard(inviteUrl, "초대 링크가 복사되었습니다!");
+          });
+          const addBotsBtn = document.getElementById("btn-add-bots");
+          if (addBotsBtn) {
+            addBotsBtn.addEventListener("click", hostAddDemoBots);
+          }
+          document.getElementById("btn-start-quiz").addEventListener("click", () => {
+            hostStartQuestion(0);
+          });
+          return;
+        }
+
+        // 2) 문제 출제(question) 및 결과 공개(result)
+        if (h.status === "question" || h.status === "result") {
+          const qIdx = h.currentIndex;
+          const q = h.questions[qIdx];
+          const totalQ = h.questions.length;
+
+          const counts = [0, 0, 0, 0];
+          let submittedCount = 0;
+          const onlineCount = playersList.filter((p) => p.online).length;
+
+          playersList.forEach((p) => {
+            const ans = p.answers[qIdx];
+            if (ans) {
+              submittedCount += 1;
+              if (ans.choiceIndex >= 0 && ans.choiceIndex < 4) {
+                counts[ans.choiceIndex] += 1;
+              }
+            }
+          });
+          const maxCount = Math.max(1, ...counts);
+          const top5 = getSortedLeaderboard().slice(0, 5);
+
+          appRoot.innerHTML = `
+            <div class="animate-fade-in-up space-y-6">
+              <div class="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-sm space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex items-center gap-2.5">
+                    <span class="px-3 py-1 rounded-xl bg-indigo-600 text-white text-xs font-black">문제 ${qIdx + 1} / ${totalQ}</span>
+                    <span class="text-sm font-bold text-slate-600">제출: <strong class="text-indigo-600">${submittedCount}</strong> / ${Math.max(onlineCount, submittedCount)}명</span>
+                  </div>
+                  <div>
+                    ${h.status === "question"
+                      ? `<span id="host-timer-text" class="px-3.5 py-1.5 rounded-xl bg-amber-100 text-amber-800 font-black text-sm">${h.remainingSeconds}초</span>`
+                      : `<span class="px-3.5 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 font-black text-sm">정답 공개됨</span>`
+                    }
+                  </div>
+                </div>
+
+                ${h.status === "question"
+                  ? `<div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                       <div id="host-timer-bar" class="h-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-200" style="width: 100%"></div>
+                     </div>`
+                  : ""
+                }
+
+                <h2 class="text-xl sm:text-2xl font-black text-slate-900 leading-snug pt-1">
+                  ${escapeHtml(q.text)}
+                </h2>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  ${q.options.map((opt, idx) => {
+                    const isCorrect = idx === q.correctIndex;
+                    const count = counts[idx];
+                    const pct = Math.round((count / maxCount) * 100);
+                    const theme = CHOICE_THEMES[idx];
+                    const cardClass = h.status === "result"
+                      ? (isCorrect ? "ring-2 ring-emerald-500 bg-emerald-50 border-emerald-300" : "opacity-60 bg-slate-50 border-slate-200")
+                      : `${theme.light} border`;
+
+                    return `
+                      <div class="rounded-2xl p-4 border ${cardClass} space-y-2 transition">
+                        <div class="flex items-center justify-between gap-2">
+                          <div class="flex items-center gap-2.5 font-bold text-sm sm:text-base">
+                            <span class="w-7 h-7 rounded-lg ${theme.bar} text-white flex items-center justify-center text-xs font-black shrink-0">${theme.shape}</span>
+                            <span class="text-slate-900">${escapeHtml(opt)}</span>
+                          </div>
+                          ${h.status === "result" && isCorrect ? `<span class="text-xs font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-lg shrink-0">정답 ✓</span>` : ""}
+                        </div>
+                        ${h.status === "result"
+                          ? `<div class="space-y-1">
+                               <div class="w-full h-2.5 bg-white/80 rounded-full overflow-hidden">
+                                 <div class="h-full ${theme.bar} rounded-full transition-all duration-500" style="width: ${pct}%"></div>
+                               </div>
+                               <div class="text-right text-xs font-bold text-slate-600">${count}명 선택</div>
+                             </div>`
+                          : ""
+                        }
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+
+                <div class="flex justify-end pt-3 border-t border-slate-100">
+                  ${h.status === "question"
+                    ? `<button id="btn-host-reveal" class="px-6 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-sm shadow-md transition">
+                         정답 공개 및 결과 보기
+                       </button>`
+                    : `<button id="btn-host-next" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-extrabold text-sm shadow-md transition">
+                         ${qIdx + 1 >= totalQ ? "최종 결과 보기 🏆" : "다음 문제 →"}
+                       </button>`
+                  }
+                </div>
+              </div>
+
+              ${h.status === "result" ? renderLeaderboardCard(top5, "실시간 순위표 (TOP 5)") : ""}
+            </div>
+          `;
+
+          if (h.status === "question") {
+            document.getElementById("btn-host-reveal").addEventListener("click", hostRevealResult);
+          } else {
+            document.getElementById("btn-host-next").addEventListener("click", () => {
+              if (qIdx + 1 >= totalQ) {
+                hostFinishGame();
+              } else {
+                hostStartQuestion(qIdx + 1);
+              }
+            });
+          }
+          return;
+        }
+
+        // 3) 최종 시상대
+        if (h.status === "finished") {
+          renderPodium(getSortedLeaderboard(), true);
+        }
+      }
+
+      // 6-4. 참가자 방 입장 화면
+      function renderPlayerJoin() {
+        appRoot.innerHTML = `
+          <div class="animate-fade-in-up max-w-md mx-auto pt-4">
+            <button id="btn-back-home" class="text-xs font-bold text-slate-500 hover:text-indigo-600 mb-3 inline-flex items-center gap-1">
+              ← 홈으로 돌아가기
+            </button>
+            <div class="bg-white rounded-3xl p-7 border border-slate-200/80 shadow-lg">
+              <h1 class="text-2xl font-black text-slate-900 mb-1">퀴즈 참여하기</h1>
+              <p class="text-sm text-slate-500 mb-6">호스트 화면에 표시된 5자리 방 코드를 입력하세요.</p>
+
+              <form id="join-form" class="space-y-4">
+                <div>
+                  <label class="block text-sm font-bold text-slate-700 mb-1.5">방 코드 (5자리)</label>
+                  <input id="input-room-code" type="text" maxlength="5" required placeholder="예: A7K2P"
+                    value="${escapeHtml(state.prefillRoomCode || "")}"
+                    class="w-full text-center font-mono text-2xl font-black tracking-widest uppercase rounded-2xl border-2 border-slate-200 px-4 py-3 focus:border-violet-500 focus:ring-2 focus:ring-violet-100 outline-none" />
+                </div>
+                <div>
+                  <label class="block text-sm font-bold text-slate-700 mb-1.5">닉네임</label>
+                  <input id="input-nickname" type="text" maxlength="12" required placeholder="사용할 닉네임 (최대 12자)"
+                    class="w-full rounded-2xl border-2 border-slate-200 px-4 py-3 text-base font-semibold focus:border-violet-500 focus:ring-2 focus:ring-violet-100 outline-none" />
+                </div>
+                <button id="btn-join-submit" type="submit" class="w-full py-3.5 rounded-2xl font-extrabold text-white bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 shadow-md shadow-violet-200 transition">
+                  입장하기
+                </button>
+              </form>
+            </div>
+          </div>
+        `;
+
+        document.getElementById("btn-back-home").addEventListener("click", resetToHome);
+        const codeInput = document.getElementById("input-room-code");
+        codeInput.addEventListener("input", () => {
+          codeInput.value = normalizeRoomCode(codeInput.value);
+        });
+
+        document.getElementById("join-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const submitBtn = document.getElementById("btn-join-submit");
+          joinRoomAsPlayer(codeInput.value, document.getElementById("input-nickname").value, submitBtn);
+        });
+      }
+
+      // 6-5. 참가자 실시간 퀴즈 화면
+      function renderPlayerRoom() {
+        const p = state.player;
+
+        // 1) 대기실
+        if (p.status === "lobby") {
+          appRoot.innerHTML = `
+            <div class="animate-fade-in-up max-w-lg mx-auto text-center py-8">
+              <div class="bg-white rounded-3xl p-8 border border-slate-200/80 shadow-lg space-y-4">
+                <div class="w-16 h-16 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <svg class="w-8 h-8 animate-bounce" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </div>
+                <div class="space-y-1">
+                  <span class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-black font-mono">방 코드: ${state.roomCode}</span>
+                  <h1 class="text-2xl font-black text-slate-900 pt-2">${escapeHtml(p.nickname)}님, 입장 완료!</h1>
+                  <p class="text-sm text-slate-500">호스트가 퀴즈를 시작할 때까지 잠시만 기다려 주세요.</p>
+                </div>
+                <div class="pt-3 border-t border-slate-100 text-xs font-bold text-slate-400">
+                  현재 대기 중인 참가자: ${p.playersCount}명
+                </div>
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        // 2) 문제 풀이
+        if (p.status === "question" && p.currentQuestion) {
+          const q = p.currentQuestion;
+          const hasAnswered = p.myAnswerIndex !== null;
+
+          appRoot.innerHTML = `
+            <div class="animate-fade-in-up max-w-2xl mx-auto space-y-5">
+              <div class="flex items-center justify-between bg-white px-5 py-3.5 rounded-2xl border border-slate-200/80 shadow-sm">
+                <div class="flex items-center gap-2">
+                  <span class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-black">Q${q.questionIndex + 1} / ${q.totalQuestions}</span>
+                  <span class="text-sm font-bold text-slate-700">${escapeHtml(p.nickname)}</span>
+                </div>
+                <span id="player-timer-text" class="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 font-black text-sm">${p.remainingSeconds}초</span>
+              </div>
+
+              <div class="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                <div id="player-timer-bar" class="h-full bg-gradient-to-r from-violet-500 to-indigo-500 transition-all duration-200" style="width: 100%"></div>
+              </div>
+
+              <div class="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm">
+                <h2 class="text-xl sm:text-2xl font-black text-slate-900 leading-snug">
+                  ${escapeHtml(q.text)}
+                </h2>
+              </div>
+
+              ${hasAnswered
+                ? `<div class="bg-indigo-50 border-2 border-indigo-200 rounded-3xl p-8 text-center space-y-2">
+                     <div class="text-lg font-black text-indigo-800">
+                       ${p.answerAcked ? "답안 제출 완료! 🔒" : "답안 전송 중..."}
+                     </div>
+                     <p class="text-sm text-indigo-600 font-semibold">
+                       선택한 보기: <strong>${CHOICE_THEMES[p.myAnswerIndex].shape} ${escapeHtml(q.options[p.myAnswerIndex])}</strong><br/>
+                       호스트가 정답을 공개할 때까지 기다려 주세요.
+                     </p>
+                   </div>`
+                : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                     ${q.options.map((opt, idx) => `
+                       <button data-choice="${idx}" class="btn-choice-option ${CHOICE_THEMES[idx].bg} text-white rounded-2xl p-5 text-left font-extrabold text-base sm:text-lg shadow-md active:scale-[0.98] transition flex items-center gap-3.5">
+                         <span class="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-base font-black shrink-0">${CHOICE_THEMES[idx].shape}</span>
+                         <span class="leading-snug">${escapeHtml(opt)}</span>
+                       </button>
+                     `).join("")}
+                   </div>`
+              }
+            </div>
+          `;
+
+          if (!hasAnswered) {
+            document.querySelectorAll(".btn-choice-option").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                const idx = parseInt(btn.getAttribute("data-choice"), 10);
+                submitPlayerAnswer(idx);
+              });
+            });
+          }
+          return;
+        }
+
+        // 3) 라운드 결과
+        if (p.status === "result" && p.roundResult) {
+          const res = p.roundResult;
+          const my = res.myResult;
+          const isCorrect = my.isCorrect;
+
+          appRoot.innerHTML = `
+            <div class="animate-fade-in-up max-w-lg mx-auto space-y-5">
+              <div class="rounded-3xl p-8 text-center text-white shadow-xl ${isCorrect ? "bg-gradient-to-br from-emerald-500 to-teal-600" : "bg-gradient-to-br from-rose-500 to-pink-600"}">
+                <div class="text-4xl font-black mb-2">${isCorrect ? "O 정답입니다! 🎉" : (my.submitted ? "X 아쉬워요! 😅" : "⏰ 시간 초과")}</div>
+                <p class="text-sm font-semibold opacity-95 mb-4">
+                  정답: <strong>${CHOICE_THEMES[res.correctIndex].shape} ${escapeHtml(res.correctText)}</strong>
+                </p>
+                <div class="inline-flex items-center gap-4 bg-white/20 backdrop-blur-sm px-5 py-2.5 rounded-2xl text-sm font-extrabold">
+                  <span>+${my.earnedPoints}점 획득</span>
+                  <span>|</span>
+                  <span>현재 ${my.rank}위 (${my.totalScore.toLocaleString()}점)</span>
+                </div>
+              </div>
+
+              ${renderLeaderboardCard(res.top5 || [], "현재 순위표 (TOP 5)")}
+            </div>
+          `;
+          return;
+        }
+
+        // 4) 최종 시상대
+        if (p.status === "finished") {
+          renderPodium(p.finalLeaderboard, false);
+        }
+      }
+
+      // 6-6. 공용 컴포넌트: 순위표 & 최종 시상대
+      function renderLeaderboardCard(list, title) {
+        return `
+          <div class="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm">
+            <h3 class="text-base font-black text-slate-900 mb-4">${escapeHtml(title)}</h3>
+            ${list.length === 0
+              ? `<div class="text-center py-6 text-sm text-slate-400">참가자가 없습니다.</div>`
+              : `<div class="space-y-2">
+                   ${list.map((item, idx) => {
+                     const isMe = state.role === "player" && item.peerId === state.peerId;
+                     const medal = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}위`;
+                     return `
+                       <div class="flex items-center justify-between px-4 py-3 rounded-2xl ${isMe ? "bg-indigo-50 border border-indigo-200" : "bg-slate-50"}">
+                         <div class="flex items-center gap-3">
+                           <span class="w-8 text-center font-black text-sm text-slate-700">${medal}</span>
+                           <span class="font-bold text-sm text-slate-900">
+                             ${escapeHtml(item.nickname)}
+                             ${isMe ? `<span class="text-xs text-indigo-600">(나)</span>` : ""}
+                             ${item.online === false ? `<span class="text-[11px] text-slate-400 font-normal">(오프라인)</span>` : ""}
+                           </span>
+                         </div>
+                         <span class="font-black text-sm text-indigo-700">${(item.score || 0).toLocaleString()}점</span>
+                       </div>
+                     `;
+                   }).join("")}
+                 </div>`
+            }
+          </div>
+        `;
+      }
+
+      function renderPodium(leaderboard, isHost) {
+        const top3 = leaderboard.slice(0, 3);
+        appRoot.innerHTML = `
+          <div class="animate-fade-in-up space-y-6">
+            <div class="bg-gradient-to-br from-indigo-600 via-violet-600 to-purple-700 rounded-3xl p-7 sm:p-10 text-white text-center shadow-xl">
+              <div class="text-sm font-extrabold text-indigo-200 tracking-widest mb-2">QUIZ FINISHED</div>
+              <h1 class="text-3xl sm:text-4xl font-black mb-8">🏆 최종 시상대</h1>
+
+              ${top3.length === 0
+                ? `<p class="text-indigo-100 text-sm">참가한 플레이어가 없습니다.</p>`
+                : `<div class="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl mx-auto items-end">
+                     ${top3[1] ? `
+                       <div class="bg-white/15 backdrop-blur-md rounded-2xl p-5 border border-white/20 order-2 sm:order-1">
+                         <div class="text-3xl mb-1">🥈</div>
+                         <div class="font-black text-lg truncate">${escapeHtml(top3[1].nickname)}</div>
+                         <div class="text-sm font-bold text-indigo-100">${(top3[1].score || 0).toLocaleString()}점</div>
+                       </div>
+                     ` : `<div class="hidden sm:block order-1"></div>`}
+
+                     ${top3[0] ? `
+                       <div class="bg-white text-slate-900 rounded-3xl p-6 shadow-xl order-1 sm:order-2 sm:-translate-y-3">
+                         <div class="text-4xl mb-1">🥇</div>
+                         <div class="text-xs font-black text-amber-500 uppercase tracking-wider mb-1">1ST PLACE</div>
+                         <div class="font-black text-xl truncate">${escapeHtml(top3[0].nickname)}</div>
+                         <div class="text-base font-black text-indigo-600 mt-1">${(top3[0].score || 0).toLocaleString()}점</div>
+                       </div>
+                     ` : ""}
+
+                     ${top3[2] ? `
+                       <div class="bg-white/15 backdrop-blur-md rounded-2xl p-5 border border-white/20 order-3">
+                         <div class="text-3xl mb-1">🥉</div>
+                         <div class="font-black text-lg truncate">${escapeHtml(top3[2].nickname)}</div>
+                         <div class="text-sm font-bold text-indigo-100">${(top3[2].score || 0).toLocaleString()}점</div>
+                       </div>
+                     ` : `<div class="hidden sm:block order-3"></div>`}
+                   </div>`
+              }
+            </div>
+
+            ${renderLeaderboardCard(leaderboard, "전체 최종 순위")}
+
+            <div class="text-center pt-2">
+              <button id="btn-new-game" class="px-7 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-sm shadow-md transition">
+                새 게임 하기
+              </button>
+            </div>
+          </div>
+        `;
+
+        document.getElementById("btn-new-game").addEventListener("click", resetToHome);
+      }
+
+      // =========================================================================
+      // 7. 앱 초기화 (URL 파라미터 감지 -> 즉시 렌더링)
+      // =========================================================================
+      // 7. 앱 초기화 (WebSocket 감지 + URL 파라미터 감지 -> 즉시 렌더링)
+      // =========================================================================
+      document.getElementById("btn-header-home").addEventListener("click", resetToHome);
+      detectP2PAvailability();
+
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const roomParam = params.get("room");
+        if (roomParam && roomParam.trim()) {
+          state.prefillRoomCode = normalizeRoomCode(roomParam);
+          state.view = "player-join";
+        }
+      } catch (e) {}
+
+      updateDiag(state.transportMode === "local" ? "로컬 체험 준비됨" : "준비됨", "idle", null);
+      render();
+    })();
+  </script>
+</body>
+</html>
